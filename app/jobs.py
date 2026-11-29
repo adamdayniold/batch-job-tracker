@@ -23,3 +23,10 @@ def create_job(job: JobCreate, conn: psycopg.Connection = Depends(get_conn)):
         )
     conn.commit()
     return row
+
+
+@router.get("/jobs", response_model=list[JobOut])
+def list_jobs(conn: psycopg.Connection = Depends(get_conn)):
+    return conn.execute(
+        "SELECT id, name, description, created_at FROM jobs ORDER BY id"
+    ).fetchall()
