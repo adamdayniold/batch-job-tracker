@@ -1,3 +1,8 @@
+import psycopg
+
+from app.config import settings
+
+
 def make_job(client, name="nightly-backup"):
     return client.post("/jobs", json={"name": name}).json()["id"]
 
@@ -137,3 +142,47 @@ def test_list_runs_bad_input_returns_422(client):
         "started_before": "2026-01-01T00:00:00Z",
     }
     assert client.get(url, params=bad_range).status_code == 422
+
+
+def backdate_run(run_id, minutes):
+    with psycopg.connect(settings.database_url) as conn:
+        conn.execute(
+            "UPDATE runs SET started_at = now() - make_interval(mins => %s) "
+            "WHERE id = %s",
+            (minutes, run_id),
+        )
+
+
+def test_stale_lists_old_running_run(client):
+    run_id = start_run(client, make_job(client))
+    backdate_run(run_id, settings.stale_timeout_minutes + 5)
+    response = client.get("/runs/stale")
+    assert response.status_code == 200
+    assert [r["id"] for r in response.json()] == [run_id]
+
+
+def test_stale_ignores_fresh_run(client):
+    start_run(client, make_job(client))
+    assert client.get("/runs/stale").json() == []
+
+
+def test_stale_ignores_finished_run(client):
+    run_id = start_run(client, make_job(client))
+    backdate_run(run_id, settings.stale_timeout_minutes + 5)
+    client.patch(f"/runs/{run_id}", json={"status": "succeeded"})
+    assert client.get("/runs/stale").json() == []
+
+
+def test_stale_timeout_can_be_overridden(client):
+    run_id = start_run(client, make_job(client))
+    backdate_run(run_id, 30)
+    short = client.get("/runs/stale", params={"older_than_minutes": 10})
+    long = client.get("/runs/stale", params={"older_than_minutes": 1000})
+    assert [r["id"] for r in short.json()] == [run_id]
+    assert long.json() == []
+
+
+def test_stale_bad_input_returns_422(client):
+    assert (
+        client.get("/runs/stale", params={"older_than_minutes": 0}).status_code == 422
+    )

@@ -5,6 +5,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
+from app.config import settings
 from app.db import get_conn
 from app.schemas import RunFinish, RunOut
 
@@ -89,4 +90,20 @@ def list_runs(
             "limit": limit,
             "offset": offset,
         },
+    ).fetchall()
+
+
+@router.get("/runs/stale", response_model=list[RunOut])
+def list_stale_runs(
+    older_than_minutes: int | None = Query(default=None, ge=1),
+    conn: psycopg.Connection = Depends(get_conn),
+):
+    if older_than_minutes is None:
+        older_than_minutes = settings.stale_timeout_minutes
+    return conn.execute(
+        "SELECT id, job_id, status, started_at, finished_at, error_message "
+        "FROM runs WHERE status = 'running' "
+        "AND started_at < now() - make_interval(mins => %s) "
+        "ORDER BY started_at, id",
+        (older_than_minutes,),
     ).fetchall()
