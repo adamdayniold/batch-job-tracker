@@ -36,9 +36,16 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      floci:
+        image: floci/floci:latest
+        ports:
+          - 4566:4566
     env:
       DATABASE_URL: postgresql://jobtracker:test@localhost:5432/jobtracker
       API_KEY: test-key
+      AWS_ENDPOINT_URL: http://localhost:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,6 +55,11 @@ jobs:
       - run: pip install -e ".[dev]"
       - name: Create tables
         run: psql "$DATABASE_URL" -f sql/schema.sql
+      - name: Wait for Floci
+        run: >-
+          curl --silent --output /dev/null
+          --retry 30 --retry-delay 2 --retry-connrefused
+          http://localhost:4566/
       - run: pytest
 
   build:
