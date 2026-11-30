@@ -33,7 +33,13 @@ Work in progress. This README describes only what exists today.
 - GitHub Actions CI on every push and pull request: lint, tests against a
   PostgreSQL service, and a Docker image build.
 
-**Not built yet**: cloud (S3/SQS) parts.
+- When a run is finished, an optional JSON report is saved to S3, and a
+  failed run also sends an SQS alert. These use boto3 against the Floci local
+  AWS emulator, and are off unless `REPORTS_BUCKET` / `ALERTS_QUEUE_NAME` are
+  set. Integration tests for them run in CI against Floci.
+
+**Not built yet**: the optional k3d / Helm / Flux deployment. The AWS code has
+only been run against the Floci emulator, not real AWS.
 
 ## Run it locally
 
@@ -89,10 +95,43 @@ The network name is the project folder name plus `_default`; check it with
 `docker network ls` if you cloned the repo under a different name. If the
 password contains special characters, percent-encode them (see above).
 
+## S3 reports and SQS alerts (Floci)
+
+When `PATCH /runs/{id}` finishes a run:
+
+- If `REPORTS_BUCKET` is set, the run is saved as JSON at
+  `reports/{job_id}/{run_id}.json` in that S3 bucket.
+- If `ALERTS_QUEUE_NAME` is set and the run finished as `failed`, the run JSON
+  (including `error_message`) is sent to that SQS queue.
+
+Both are off unless set. They run against [Floci](https://github.com/floci-io/floci),
+a local AWS emulator that `docker compose up -d` starts on `localhost:4566`.
+In `.env`:
+
+```
+AWS_ENDPOINT_URL=http://localhost:4566
+AWS_ACCESS_KEY_ID=test
+AWS_SECRET_ACCESS_KEY=test
+REPORTS_BUCKET=job-run-reports
+ALERTS_QUEUE_NAME=job-run-alerts
+```
+
+The app does not create the bucket or queue, so create them once:
+
+```bash
+python -c "
+from app.aws import aws_client
+aws_client('s3').create_bucket(Bucket='job-run-reports')
+aws_client('sqs').create_queue(QueueName='job-run-alerts')
+"
+```
+
+The `test` keys are placeholders for the emulator, not real credentials.
+
 ## Tests and checks
 
 ```bash
-docker compose up -d        # the tests need the database running
+docker compose up -d        # the tests need the database and Floci running
 pytest
 ruff check .
 ruff format --check .
@@ -103,8 +142,9 @@ ruff format --check .
 `.github/workflows/ci.yaml` runs on every push and pull request, as three jobs:
 
 - **lint**: `ruff check` and `ruff format --check`.
-- **test**: starts a PostgreSQL 16 service container, loads `sql/schema.sql`
-  with `psql`, then runs `pytest`.
+- **test**: starts PostgreSQL 16 and Floci service containers, loads
+  `sql/schema.sql` with `psql`, waits for Floci to accept connections, then
+  runs `pytest` (including the S3 and SQS tests).
 - **build**: builds the Docker image. It only starts once `lint` and `test`
   have passed.
 
@@ -147,6 +187,24 @@ green again.
 - **The container runs as a non-root user, and secrets only come in as
   environment variables.** `.env` is excluded from the image by
   `.dockerignore`.
+- **S3 and SQS calls are best-effort and happen after the database commit.**
+  The run is already finished in Postgres, so an AWS failure is logged and the
+  request still returns 200. The cost is that Postgres and S3 can disagree. A
+  transactional outbox (save the "to send" message in the same transaction and
+  send it later) would fix that; it is not built.
+- **AWS calls use short timeouts (2 s connect, 5 s read) and one attempt**, so
+  an unreachable endpoint cannot hold up `PATCH /runs/{id}` for long.
+- **S3 and SQS are optional and off by default.** With the settings unset the
+  app, and the tests that do not target AWS, need no AWS at all.
+- **The alert queue is configured by name, not URL.** A queue URL contains a
+  host name that differs between a laptop and a container, so the URL is looked
+  up with `get_queue_url` on each alert.
+- **AWS credentials are passed to boto3 from the settings object.** `.env` is
+  read into settings, not into the process environment, so boto3 would not see
+  keys that only live in `.env`.
+- **AWS integration tests run against Floci**, locally and in CI as a service
+  container. Each test creates its own uniquely named bucket or queue, so
+  tests cannot see each other's data.
 
 ## Limits
 
@@ -166,3 +224,11 @@ green again.
   code change (no layer caching).
 - CI builds the image but does not publish it anywhere, and there is no
   deployment step.
+- No retries and no outbox: if S3 or SQS is down at the moment a run finishes,
+  that report or alert is lost (it is only logged).
+- The AWS calls are synchronous, so they add latency to `PATCH /runs/{id}`.
+- Alerts are only sent when a run is finished as `failed` through the API. A
+  crashed worker's stale run sends nothing.
+- The app does not create the S3 bucket or SQS queue.
+- The AWS code has only been run against the Floci emulator. The Floci image
+  tag is `latest`, not pinned, so a new Floci release could change CI results.
