@@ -1,5 +1,8 @@
+from datetime import datetime
+from typing import Literal
+
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from app.db import get_conn
@@ -49,3 +52,41 @@ def finish_run(
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is already finished")
     conn.commit()
     return row
+
+
+@router.get("/jobs/{job_id}/runs", response_model=list[RunOut])
+def list_runs(
+    job_id: int,
+    status_filter: Literal["running", "succeeded", "failed"] | None = Query(
+        default=None, alias="status"
+    ),
+    started_after: datetime | None = None,
+    started_before: datetime | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    conn: psycopg.Connection = Depends(get_conn),
+):
+    if started_after and started_before and started_after >= started_before:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "started_after must be earlier than started_before",
+        )
+    job = conn.execute("SELECT 1 FROM jobs WHERE id = %s", (job_id,)).fetchone()
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
+    return conn.execute(
+        "SELECT id, job_id, status, started_at, finished_at, error_message "
+        "FROM runs WHERE job_id = %(job_id)s "
+        "AND (%(status)s::text IS NULL OR status = %(status)s) "
+        "AND (%(after)s::timestamptz IS NULL OR started_at >= %(after)s) "
+        "AND (%(before)s::timestamptz IS NULL OR started_at < %(before)s) "
+        "ORDER BY started_at DESC, id DESC LIMIT %(limit)s OFFSET %(offset)s",
+        {
+            "job_id": job_id,
+            "status": status_filter,
+            "after": started_after,
+            "before": started_before,
+            "limit": limit,
+            "offset": offset,
+        },
+    ).fetchall()

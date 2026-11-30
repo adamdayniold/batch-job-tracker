@@ -76,3 +76,64 @@ def test_can_start_new_run_after_finishing(client):
     run_id = start_run(client, job_id)
     client.patch(f"/runs/{run_id}", json={"status": "succeeded"})
     assert client.post(f"/jobs/{job_id}/runs").status_code == 201
+
+
+def finish_new_run(client, job_id, status):
+    run_id = start_run(client, job_id)
+    client.patch(f"/runs/{run_id}", json={"status": status})
+    return run_id
+
+
+def test_list_runs_newest_first(client):
+    job_id = make_job(client)
+    first = finish_new_run(client, job_id, "succeeded")
+    second = finish_new_run(client, job_id, "failed")
+    response = client.get(f"/jobs/{job_id}/runs")
+    assert response.status_code == 200
+    assert [r["id"] for r in response.json()] == [second, first]
+
+
+def test_list_runs_filter_by_status(client):
+    job_id = make_job(client)
+    finish_new_run(client, job_id, "succeeded")
+    failed = finish_new_run(client, job_id, "failed")
+    response = client.get(f"/jobs/{job_id}/runs", params={"status": "failed"})
+    assert [r["id"] for r in response.json()] == [failed]
+
+
+def test_list_runs_filter_by_date_range(client):
+    job_id = make_job(client)
+    finish_new_run(client, job_id, "succeeded")
+    after_past = client.get(
+        f"/jobs/{job_id}/runs", params={"started_after": "2000-01-01T00:00:00Z"}
+    )
+    before_past = client.get(
+        f"/jobs/{job_id}/runs", params={"started_before": "2000-01-01T00:00:00Z"}
+    )
+    assert len(after_past.json()) == 1
+    assert before_past.json() == []
+
+
+def test_list_runs_pagination(client):
+    job_id = make_job(client)
+    ids = [finish_new_run(client, job_id, "succeeded") for _ in range(3)]
+    page1 = client.get(f"/jobs/{job_id}/runs", params={"limit": 2}).json()
+    page2 = client.get(f"/jobs/{job_id}/runs", params={"limit": 2, "offset": 2}).json()
+    assert [r["id"] for r in page1] == [ids[2], ids[1]]
+    assert [r["id"] for r in page2] == [ids[0]]
+
+
+def test_list_runs_unknown_job_returns_404(client):
+    assert client.get("/jobs/999/runs").status_code == 404
+
+
+def test_list_runs_bad_input_returns_422(client):
+    job_id = make_job(client)
+    url = f"/jobs/{job_id}/runs"
+    assert client.get(url, params={"limit": 0}).status_code == 422
+    assert client.get(url, params={"status": "sucess"}).status_code == 422
+    bad_range = {
+        "started_after": "2026-02-01T00:00:00Z",
+        "started_before": "2026-01-01T00:00:00Z",
+    }
+    assert client.get(url, params=bad_range).status_code == 422
