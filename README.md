@@ -13,11 +13,22 @@ Work in progress. This README describes only what exists today.
 - `POST /jobs` — register a job (name 1-100 chars, optional description).
   Returns 201, 409 if the name already exists, 422 on invalid input.
 - `GET /jobs` — list all jobs, oldest first.
+- `POST /jobs/{id}/runs` — start a run. Returns 201, 409 if that job already
+  has a run in progress, 404 if the job does not exist.
+- `PATCH /runs/{id}` — finish a run as `succeeded` or `failed`, with an
+  optional `error_message`. Returns 409 if the run is already finished, 404 if
+  it does not exist, 422 on an invalid status.
+- `GET /jobs/{id}/runs` — run history, newest first. Filters: `status`,
+  `started_after` (inclusive), `started_before` (exclusive). Pagination:
+  `limit` (default 20, max 100) and `offset`.
+- `GET /runs/stale` — runs still `running` after a timeout. Default timeout is
+  `STALE_TIMEOUT_MINUTES` (60); override per request with `?older_than_minutes=`.
+- API key required in the `X-API-Key` header on everything except
+  `GET /health`. Missing or wrong key returns 401.
 - PostgreSQL via Docker Compose, with `jobs` and `runs` tables created from
   `sql/schema.sql`.
 
-**Not built yet**: starting and finishing runs, duplicate-run protection (409),
-run history, stale-run detection, API key check, CI, cloud (S3/SQS) parts.
+**Not built yet**: CI, Docker image for the API, cloud (S3/SQS) parts.
 
 ## Run it locally
 
@@ -28,12 +39,23 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-cp .env.example .env        # then set your own password in .env
+cp .env.example .env        # then set your own password and API key in .env
 docker compose up -d        # starts PostgreSQL and creates the tables
 uvicorn app.main:app --reload
 ```
 
-Then open http://localhost:8000/docs for the interactive API docs.
+Then open http://localhost:8000/docs for the interactive API docs. Use the
+"Authorize" button there to enter your `API_KEY`.
+
+Try the duplicate-run protection (replace `dev-key-123` with your `API_KEY`):
+
+```bash
+H='X-API-Key: dev-key-123'
+curl -s -H "$H" -H 'Content-Type: application/json' \
+  -d '{"name": "nightly-backup"}' localhost:8000/jobs
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 201
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 409
+```
 
 In `.env`, `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` must
 match. If the password contains special characters, percent-encode them in
@@ -51,7 +73,7 @@ ruff format --check .
 ## Decisions
 
 - **Plain SQL via psycopg 3, not SQLAlchemy.** The SQL stays visible and
-  explainable, and the duplicate-run protection (planned) is plain SQL.
+  explainable, and the duplicate-run protection is plain SQL.
 - **Schema as a single `sql/schema.sql` script, not migrations.** Simple for a
   small project. Postgres only runs it on an empty volume, so a schema change
   means `docker compose down -v` and recreating the dev database.
@@ -60,6 +82,21 @@ ruff format --check .
   safe when two requests arrive at the same moment.
 - **Database port is bound to `127.0.0.1` only**, so it is not reachable from
   other machines.
+- **Duplicate runs are blocked by a partial unique index** on `runs (job_id)
+  WHERE status = 'running'`, and the violation becomes a 409. Postgres decides,
+  so two simultaneous starts cannot both succeed. Finished runs are not in the
+  index, so a job can have any number of past runs.
+- **Finishing a run is one atomic `UPDATE ... WHERE status = 'running'`.** If it
+  matches no row, a second query tells 404 (no such run) from 409 (already
+  finished). Two simultaneous finishes cannot both win.
+- **Stale runs are detected, not cleaned up.** If a worker crashes, its run
+  stays `running` and blocks that job's next run. `GET /runs/stale` finds such
+  runs; there is no automatic fix yet. Staleness uses the database clock
+  (`now()`), the same clock that wrote `started_at`.
+- **One shared API key, compared with `secrets.compare_digest`** (constant
+  time), applied once per router so new endpoints are protected by default.
+  Missing or wrong key is 401. The key has no default, so the app will not
+  start without `API_KEY` set.
 
 ## Limits
 
@@ -67,4 +104,11 @@ ruff format --check .
 - No migration history (see Decisions).
 - The test fixture empties the `jobs` and `runs` tables in the database named
   in `DATABASE_URL`, so do not point it at data you care about.
-- `GET /jobs` returns every job with no pagination.
+- `GET /jobs` returns every job with no pagination. `GET /runs/stale` is also
+  unpaginated.
+- Run history uses `limit`/`offset`, which gets slower on deep pages and can
+  shift if new runs arrive; keyset pagination would fix that.
+- A single shared API key: no per-user keys, no rotation without a restart, no
+  rate limiting.
+- Stale runs are only reported; a crashed worker's run must be finished by hand
+  with `PATCH /runs/{id}`.

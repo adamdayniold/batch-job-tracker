@@ -10,4 +10,4 @@ from app.main import app
 def client():
     with psycopg.connect(settings.database_url) as conn:
         conn.execute("TRUNCATE runs, jobs RESTART IDENTITY")
-    return TestClient(app)
+    return TestClient(app, headers={"X-API-Key": settings.api_key})
