@@ -5,6 +5,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
+from app.aws import upload_run_report
 from app.config import settings
 from app.db import get_conn
 from app.schemas import RunFinish, RunOut
@@ -52,6 +53,7 @@ def finish_run(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is already finished")
     conn.commit()
+    upload_run_report(row)
     return row
 
 
