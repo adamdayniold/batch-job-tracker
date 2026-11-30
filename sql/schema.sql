@@ -17,3 +17,7 @@ CREATE TABLE runs (
 );
 
 CREATE INDEX runs_job_started_idx ON runs (job_id, started_at DESC);
+
+CREATE UNIQUE INDEX runs_one_running_per_job_idx
+    ON runs (job_id)
+    WHERE status = 'running';

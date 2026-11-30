@@ -14,3 +14,12 @@ class JobOut(BaseModel):
     name: str
     description: str | None
     created_at: datetime
+
+
+class RunOut(BaseModel):
+    id: int
+    job_id: int
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    error_message: str | None
