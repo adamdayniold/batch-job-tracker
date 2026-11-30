@@ -1,5 +1,7 @@
 # job-run-tracker
 
+![CI](https://github.com/adamdayniold/batch-job-tracker/actions/workflows/ci.yaml/badge.svg)
+
 A small REST API for tracking scheduled batch job runs. A personal portfolio
 project to practise backend skills: API design, SQL, testing and (later) CI/CD
 and cloud basics. All job names and data are made up.
@@ -27,8 +29,11 @@ Work in progress. This README describes only what exists today.
   `GET /health`. Missing or wrong key returns 401.
 - PostgreSQL via Docker Compose, with `jobs` and `runs` tables created from
   `sql/schema.sql`.
+- A `Dockerfile` for the API.
+- GitHub Actions CI on every push and pull request: lint, tests against a
+  PostgreSQL service, and a Docker image build.
 
-**Not built yet**: CI, Docker image for the API, cloud (S3/SQS) parts.
+**Not built yet**: cloud (S3/SQS) parts.
 
 ## Run it locally
 
@@ -61,6 +66,29 @@ In `.env`, `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` must
 match. If the password contains special characters, percent-encode them in
 `DATABASE_URL` (for example `@` becomes `%40`).
 
+## Run it with Docker
+
+Build the image and run it on the Compose network, so it can reach the
+database by its service name `db`. The command reads your `.env` and builds
+the in-container `DATABASE_URL` from it (the `localhost` one in `.env` would
+not work inside a container):
+
+```bash
+docker build -t job-run-tracker .
+docker compose up -d
+(
+  set -a; source .env; set +a
+  docker run --rm -p 8000:8000 --network batch-job-tracker_default \
+    -e DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}" \
+    -e API_KEY="${API_KEY}" \
+    job-run-tracker
+)
+```
+
+The network name is the project folder name plus `_default`; check it with
+`docker network ls` if you cloned the repo under a different name. If the
+password contains special characters, percent-encode them (see above).
+
 ## Tests and checks
 
 ```bash
@@ -69,6 +97,20 @@ pytest
 ruff check .
 ruff format --check .
 ```
+
+## CI
+
+`.github/workflows/ci.yaml` runs on every push and pull request, as three jobs:
+
+- **lint**: `ruff check` and `ruff format --check`.
+- **test**: starts a PostgreSQL 16 service container, loads `sql/schema.sql`
+  with `psql`, then runs `pytest`.
+- **build**: builds the Docker image. It only starts once `lint` and `test`
+  have passed.
+
+I checked that it fails when it should: a deliberately failing test on a
+throwaway branch turned the `test` run red, and reverting it turned the run
+green again.
 
 ## Decisions
 
@@ -97,6 +139,14 @@ ruff format --check .
   time), applied once per router so new endpoints are protected by default.
   Missing or wrong key is 401. The key has no default, so the app will not
   start without `API_KEY` set.
+- **CI loads `sql/schema.sql` with `psql`.** A PostgreSQL service container
+  starts empty and, unlike the Compose setup, does not run the schema script on
+  its own.
+- **CI uses throwaway values** (`test`, `test-key`) for its database and API
+  key, so no real secrets are in the repo or the workflow.
+- **The container runs as a non-root user, and secrets only come in as
+  environment variables.** `.env` is excluded from the image by
+  `.dockerignore`.
 
 ## Limits
 
@@ -112,3 +162,7 @@ ruff format --check .
   rate limiting.
 - Stale runs are only reported; a crashed worker's run must be finished by hand
   with `PATCH /runs/{id}`.
+- The Docker image has no healthcheck, and dependencies are reinstalled on any
+  code change (no layer caching).
+- CI builds the image but does not publish it anywhere, and there is no
+  deployment step.
