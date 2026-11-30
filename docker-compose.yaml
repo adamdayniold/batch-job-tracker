@@ -15,6 +15,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  floci:
+    image: floci/floci:latest
+    ports:
+      - "127.0.0.1:4566:4566"
 
 volumes:
   pgdata:

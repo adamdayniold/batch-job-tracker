@@ -8,6 +8,7 @@ dependencies = [
     "uvicorn[standard]",
     "psycopg[binary]",
     "pydantic-settings",
+    "boto3",
 ]
 
 [project.optional-dependencies]
