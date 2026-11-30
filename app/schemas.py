@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,3 +24,8 @@ class RunOut(BaseModel):
     started_at: datetime
     finished_at: datetime | None
     error_message: str | None
+
+
+class RunFinish(BaseModel):
+    status: Literal["succeeded", "failed"]
+    error_message: str | None = Field(default=None, max_length=1000)
