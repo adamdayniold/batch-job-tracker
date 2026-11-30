@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+tests/
+sql/
+README.md
+CLAUDE.md
+INTERVIEW.md
