@@ -205,6 +205,8 @@ green again.
 - **AWS integration tests run against Floci**, locally and in CI as a service
   container. Each test creates its own uniquely named bucket or queue, so
   tests cannot see each other's data.
+- **The Floci image is pinned to 2.6.0 (not `latest`)** so an upstream release
+  cannot break CI unexpectedly. Bump it deliberately.
 
 ## Limits
 
