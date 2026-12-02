@@ -16,7 +16,7 @@ services:
       timeout: 3s
       retries: 10
   floci:
-    image: floci/floci:latest
+    image: floci/floci:2.6.0
     ports:
       - "127.0.0.1:4566:4566"
 
