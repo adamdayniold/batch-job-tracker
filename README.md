@@ -94,14 +94,14 @@ the in-container `DATABASE_URL` from it (the `localhost` one in `.env` would
 not work inside a container):
 
 ```bash
-docker build -t job-run-tracker .
+docker build -t batch-job-tracker .
 docker compose up -d
 (
   set -a; source .env; set +a
   docker run --rm -p 8000:8000 --network batch-job-tracker_default \
     -e DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}" \
     -e API_KEY="${API_KEY}" \
-    job-run-tracker
+    batch-job-tracker
 )
 ```
 
