@@ -2,43 +2,42 @@
 
 ![CI](https://github.com/adamdayniold/batch-job-tracker/actions/workflows/ci.yaml/badge.svg)
 
-A small REST API for tracking scheduled batch job runs. A personal portfolio
-project to practise backend skills: API design, SQL, testing and (later) CI/CD
-and cloud basics. All job names and data are made up.
+A small REST API for tracking scheduled batch job runs: which jobs exist, when
+each run started and finished, and whether it succeeded. It refuses to start a
+second run of a job while one is already in progress. A personal portfolio
+project to practise backend skills (API design, SQL, testing, CI/CD and cloud
+basics). All job names and data are made up.
 
-## Status
+**Stack:** Python 3.12, FastAPI, PostgreSQL (plain SQL via psycopg 3), pytest,
+ruff, Docker, GitHub Actions. S3 and SQS through boto3, run against the Floci
+local AWS emulator.
 
-Work in progress. This README describes only what exists today.
+## What it does
 
-**Working now**
-- `GET /health`
-- `POST /jobs` — register a job (name 1-100 chars, optional description).
-  Returns 201, 409 if the name already exists, 422 on invalid input.
-- `GET /jobs` — list all jobs, oldest first.
-- `POST /jobs/{id}/runs` — start a run. Returns 201, 409 if that job already
-  has a run in progress, 404 if the job does not exist.
-- `PATCH /runs/{id}` — finish a run as `succeeded` or `failed`, with an
-  optional `error_message`. Returns 409 if the run is already finished, 404 if
-  it does not exist, 422 on an invalid status.
-- `GET /jobs/{id}/runs` — run history, newest first. Filters: `status`,
-  `started_after` (inclusive), `started_before` (exclusive). Pagination:
-  `limit` (default 20, max 100) and `offset`.
-- `GET /runs/stale` — runs still `running` after a timeout. Default timeout is
-  `STALE_TIMEOUT_MINUTES` (60); override per request with `?older_than_minutes=`.
-- API key required in the `X-API-Key` header on everything except
-  `GET /health`. Missing or wrong key returns 401.
+Every endpoint except `GET /health` needs an `X-API-Key` header (missing or
+wrong key returns 401).
+
+| Endpoint | What it does | Success | Errors |
+|---|---|---|---|
+| `GET /health` | Health check, no API key needed | 200 | |
+| `POST /jobs` | Register a job (name 1-100 chars, optional description) | 201 | 409 name exists, 422 invalid input |
+| `GET /jobs` | List all jobs, oldest first | 200 | |
+| `POST /jobs/{id}/runs` | Start a run | 201 | 404 no such job, 409 a run is already in progress |
+| `PATCH /runs/{id}` | Finish a run as `succeeded` or `failed`, with optional `error_message` | 200 | 404 no such run, 409 already finished, 422 invalid status |
+| `GET /jobs/{id}/runs` | Run history, newest first. Filters: `status`, `started_after` (inclusive), `started_before` (exclusive). Pagination: `limit` (default 20, max 100), `offset` | 200 | |
+| `GET /runs/stale` | Runs still `running` after a timeout. Default is `STALE_TIMEOUT_MINUTES` (60); override with `?older_than_minutes=` | 200 | |
+
+Also built:
 - PostgreSQL via Docker Compose, with `jobs` and `runs` tables created from
   `sql/schema.sql`.
 - A `Dockerfile` for the API.
 - GitHub Actions CI on every push and pull request: lint, tests against a
-  PostgreSQL service, and a Docker image build.
+  PostgreSQL service and Floci, and a Docker image build.
+- When a run is finished, an optional JSON report is saved to S3, and a failed
+  run also sends an SQS alert. Both are off unless `REPORTS_BUCKET` /
+  `ALERTS_QUEUE_NAME` are set (details below).
 
-- When a run is finished, an optional JSON report is saved to S3, and a
-  failed run also sends an SQS alert. These use boto3 against the Floci local
-  AWS emulator, and are off unless `REPORTS_BUCKET` / `ALERTS_QUEUE_NAME` are
-  set. Integration tests for them run in CI against Floci.
-
-**Not built yet**: the optional k3d / Helm / Flux deployment. The AWS code has
+**Not built yet:** the optional k3d / Helm / Flux deployment. The AWS code has
 only been run against the Floci emulator, not real AWS.
 
 ## Run it locally
@@ -58,14 +57,29 @@ uvicorn app.main:app --reload
 Then open http://localhost:8000/docs for the interactive API docs. Use the
 "Authorize" button there to enter your `API_KEY`.
 
-Try the duplicate-run protection (replace `dev-key-123` with your `API_KEY`):
+Try the main flow (replace `dev-key-123` with your `API_KEY`; the ids assume a
+fresh database):
 
 ```bash
 H='X-API-Key: dev-key-123'
 curl -s -H "$H" -H 'Content-Type: application/json' \
-  -d '{"name": "nightly-backup"}' localhost:8000/jobs
-curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 201
-curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 409
+  -d '{"name": "nightly-backup"}' localhost:8000/jobs                              # register a job
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 201: run started
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 409: already running
+curl -s -X PATCH -H "$H" -H 'Content-Type: application/json' \
+  -d '{"status": "failed", "error_message": "disk full"}' localhost:8000/runs/1      # finish it
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "$H" localhost:8000/jobs/1/runs  # 201: allowed again
+curl -s -H "$H" localhost:8000/jobs/1/runs                                           # history, newest first
+```
+
+Run ids are not consecutive: the rejected 409 insert still uses up an id, so
+the second run above is `3`, not `2`. This is normal for Postgres.
+
+To see a stale run, leave the last run unfinished for over a minute, then
+list runs older than one minute:
+
+```bash
+curl -s -H "$H" 'localhost:8000/runs/stale?older_than_minutes=1'
 ```
 
 In `.env`, `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` must
@@ -152,6 +166,66 @@ I checked that it fails when it should: a deliberately failing test on a
 throwaway branch turned the `test` run red, and reverting it turned the run
 green again.
 
+## How it works
+
+### Architecture
+
+```mermaid
+flowchart LR
+    client["Client<br/>(curl or /docs)"]
+
+    subgraph api["FastAPI app (Docker)"]
+        key["API key check<br/>X-API-Key"]
+        routes["Routes<br/>jobs, runs, stale"]
+        key --> routes
+    end
+
+    db[("PostgreSQL<br/>jobs, runs")]
+
+    subgraph floci["Floci (local AWS emulator)"]
+        s3["S3 bucket<br/>reports/job_id/run_id.json"]
+        sqs["SQS queue<br/>failure alerts"]
+    end
+
+    client -->|HTTP| key
+    routes -->|"SQL (psycopg)"| db
+    routes -.->|"after commit: report"| s3
+    routes -.->|"after commit: failed runs only"| sqs
+```
+
+Solid arrows always happen. Dashed arrows are optional (off unless
+`REPORTS_BUCKET` / `ALERTS_QUEUE_NAME` are set) and best-effort: they run
+after the database commit, and a failure is logged, not returned to the
+caller.
+
+### The three behaviours worth understanding
+
+The "Decisions" section below has the full reasoning.
+
+**Why a second start returns 409.** The `runs` table has a partial unique
+index: `UNIQUE (job_id) WHERE status = 'running'`. Only in-progress runs are
+in the index, so each job can have at most one `running` row, but any number
+of finished ones. `POST /jobs/{id}/runs` just inserts, and if Postgres
+rejects the insert the API turns that into a 409. There is no "check, then
+insert" step in the code, so two requests arriving at the same moment cannot
+both succeed. The database decides, not the application.
+
+**Finishing a run.** `PATCH /runs/{id}` is one statement:
+`UPDATE ... WHERE id = ... AND status = 'running'`. If it changes a row, the
+run is finished. If it changes nothing, a second query tells "no such run"
+(404) from "already finished" (409). Two simultaneous finishes cannot both
+win, because only one `UPDATE` can match the `running` row. A table `CHECK`
+also guarantees that `finished_at` is set exactly when the status is not
+`running`.
+
+**What happens if a worker crashes.** The run stays `running` forever, and
+because of the unique index that blocks the job's next run. The API does not
+fix this by itself. `GET /runs/stale` lists runs that have been `running`
+longer than a timeout (default 60 minutes, set by `STALE_TIMEOUT_MINUTES`),
+using the database clock (`now()`), the same clock that wrote `started_at`.
+Someone, or a monitoring script, then closes the run with
+`PATCH /runs/{id}` as `failed`. Automatic cleanup is not built.
+
 ## Decisions
 
 - **Plain SQL via psycopg 3, not SQLAlchemy.** The SQL stays visible and
@@ -208,6 +282,18 @@ green again.
 - **The Floci image is pinned to 2.6.0 (not `latest`)** so an upstream release
   cannot break CI unexpectedly. Bump it deliberately.
 
+## Next steps
+
+Not built; listed in the order I would do them:
+
+- Run the S3 and SQS code once against real AWS (free tier, with a billing
+  alert), instead of only the Floci emulator.
+- Optional: deploy the container with Helm and Flux to a local k3d cluster.
+- Close stale runs automatically, and send an alert for them. Today only a
+  run failed through the API sends one.
+- Replace best-effort S3/SQS calls with a transactional outbox, so a report or
+  alert is not lost if AWS is down.
+
 ## Limits
 
 - One database connection per request, no connection pool.
@@ -232,5 +318,5 @@ green again.
 - Alerts are only sent when a run is finished as `failed` through the API. A
   crashed worker's stale run sends nothing.
 - The app does not create the S3 bucket or SQS queue.
-- The AWS code has only been run against the Floci emulator. The Floci image
-  tag is `latest`, not pinned, so a new Floci release could change CI results.
+- The AWS code has only been run against the Floci emulator, not real AWS. The
+  Floci image is pinned to 2.6.0, so upgrading it is a manual step.
