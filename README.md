@@ -9,7 +9,7 @@ project to practise backend skills (API design, SQL, testing, CI/CD and cloud
 basics). All job names and data are made up.
 
 **Stack:** Python 3.12, FastAPI, PostgreSQL (plain SQL via psycopg 3), pytest,
-ruff, Docker, GitHub Actions. S3 and SQS through boto3, run against the Floci
+ruff, Docker, GitHub Actions. S3 and SQS through boto3, tested against the Floci
 local AWS emulator.
 
 ## Highlights
