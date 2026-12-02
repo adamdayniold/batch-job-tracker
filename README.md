@@ -1,4 +1,4 @@
-# job-run-tracker
+# batch-job-tracker
 
 ![CI](https://github.com/adamdayniold/batch-job-tracker/actions/workflows/ci.yaml/badge.svg)
 
