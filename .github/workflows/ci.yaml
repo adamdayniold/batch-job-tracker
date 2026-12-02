@@ -67,4 +67,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t job-run-tracker .
+      - run: docker build -t batch-job-tracker .
